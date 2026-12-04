@@ -1463,6 +1463,8 @@ h1,h2,h3,.btn,.tile b,.q-title,.big-eq,.big-num,.bubble,.pet-level,.node-label,.
 
 
 
+
+
 /* == 移动版专属 BEGIN == */
 /* ===== A. 手机 / 触屏通用适配（竖屏优先 + 刘海屏安全区 + 触摸优化） ===== */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -8995,17 +8997,51 @@ const PetVoiceUI = (() => {
     return PetVoice.cry(ctx, pet, { preset: st.petFlavor });
   }
 
-  /* 让 Voice.say 尊重家长中心选里的朗读音色 */
+  /* 让 Voice.say 尊重家长中心选里的朗读音色 + 移动端 TTS 手势解锁 */
   function patchVoice() {
     if (typeof Voice === 'undefined' || Voice.__pvPatched) return;
     Voice.__pvPatched = true;
+
     const origPick = Voice.pickVoice.bind(Voice);
+    const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
     Voice.pickVoice = function (lang) {
       const preset = settings().voicePreset;
-      if (preset === 'auto') return origPick(lang);
+      if (preset === 'auto') {
+        const v = origPick(lang);
+        // 移动端优先本地离线音色：Online/Natural 音色在手机上常静默失败（尤其弱网/流量）
+        if (isMobile && v && /online|google/i.test(v.name)) {
+          const loc = (this.voices || []).filter(x =>
+            x.lang && String(x.lang).replace('_', '-').toLowerCase().startsWith(String(lang || '').toLowerCase())
+            && !/online|google/i.test(x.name));
+          if (loc.length) return loc[0];
+        }
+        return v;
+      }
       const v = PetVoice.resolveVoice(preset, this.voices || []);
       if (v && lang && String(v.lang).replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2))) return v;
       return origPick(lang);
+    };
+
+    /* 移动端自动播放策略：页面加载后第一次 speak 若不在用户手势栈内会被静默丢弃，
+       导致读题/对话"有文字没声音"。首次真实 touch/click 同步播一个静音空句来解锁。 */
+    const unlock = () => {
+      if (Voice.__ttsUnlocked) return;
+      Voice.__ttsUnlocked = true;
+      try {
+        const u = new SpeechSynthesisUtterance(' ');
+        u.volume = 0; u.rate = 10;
+        speechSynthesis.speak(u);
+      } catch (e) {}
+    };
+    document.addEventListener('touchstart', unlock, { passive: true, once: true });
+    document.addEventListener('click', unlock, { once: true });
+
+    /* iOS 切后台/长时间无交互后 speechSynthesis 会被 pause；每次朗读前恢复 */
+    const origSay = Voice.say.bind(Voice);
+    Voice.say = function (text, lang, opts) {
+      // iOS 切后台后 speechSynthesis 常被 pause；无条件 resume 更稳妥（未暂停时无害）
+      try { speechSynthesis.resume(); } catch (e) {}
+      return origSay(text, lang, opts);
     };
   }
 
@@ -9129,6 +9165,8 @@ const PetVoiceUI = (() => {
 if (typeof module !== 'undefined' && module.exports) module.exports = PetVoiceUI;
 
 /* == 宠物音色系统 END == */
+
+
 
 
 /* == 英语闯关体系 BEGIN == */
