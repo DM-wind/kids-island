@@ -1455,6 +1455,13 @@ h1,h2,h3,.btn,.tile b,.q-title,.big-eq,.big-num,.bubble,.pet-level,.node-label,.
 
 .tile-merge { background: linear-gradient(135deg, #ffd86b, #ff7b54); }
 
+/* == 宠物音色设置样式 == */
+.pv-panel .pv-try-row{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+.pv-panel .pv-try-pet{ flex:1; min-width:120px; }
+.pv-panel select{ min-height:38px; }
+/* END 宠物音色设置样式 */
+
+
 /* == 移动版专属 BEGIN == */
 /* ===== A. 手机 / 触屏通用适配（竖屏优先 + 刘海屏安全区 + 触摸优化） ===== */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -8829,6 +8836,287 @@ if (typeof module !== 'undefined' && module.exports) module.exports = MergeUI;
 /* == 消消乐三消合成 END == */
 
 
+/* == 宠物音色系统 BEGIN == */
+/* ============================================================
+   宠物音色系统 · 核心逻辑（原创程序化合成，不引用任何游戏原声）
+   - 5 只宠物各有独特叫声：波形 / 音高轨迹 / 时长 / 泛音，全部 WebAudio 合成
+   - 系统朗读音色候选：从设备 speechSynthesis 可用音色里筛选 + 分类
+   - 纯逻辑，无 DOM 依赖，便于回归测试
+   ============================================================ */
+const PetVoice = (() => {
+  /* 每只宠物的叫声配方（原创参数）。
+     notes: [ [起始Hz, 结束Hz, 时长秒, 波形], ... ] 连续片段
+     gain: 音量；gap: 片段间隔秒 */
+  const CRIES = {
+    cat: {
+      name: '小猫咪', emoji: '🐱',
+      // 喵～：先上扬后下滑的柔和三角波，带一点颤音
+      notes: [[620, 880, 0.16, 'triangle'], [880, 540, 0.30, 'sine']],
+      gain: 0.16, gap: 0.03, vibrato: 14
+    },
+    dog: {
+      name: '小狗狗', emoji: '🐶',
+      // 汪！短促有力的方波两连击
+      notes: [[300, 210, 0.11, 'square'], [280, 190, 0.13, 'square']],
+      gain: 0.12, gap: 0.05, vibrato: 0
+    },
+    dino: {
+      name: '小恐龙', emoji: '🦖',
+      // 嗷～低沉下滑的锯齿波，尾巴加一点轰鸣
+      notes: [[190, 90, 0.42, 'sawtooth'], [120, 70, 0.30, 'triangle']],
+      gain: 0.13, gap: 0.04, vibrato: 6
+    },
+    rabbit: {
+      name: '小兔子', emoji: '🐰',
+      // 咕吱：轻快高频短音，两声
+      notes: [[1050, 1350, 0.07, 'sine'], [1250, 1000, 0.09, 'sine']],
+      gain: 0.10, gap: 0.04, vibrato: 0
+    },
+    panda: {
+      name: '小熊猫', emoji: '🐼',
+      // 嘿：圆润的中音正弦，带一点鼻音起伏
+      notes: [[420, 520, 0.14, 'sine'], [500, 380, 0.18, 'triangle']],
+      gain: 0.14, gap: 0.03, vibrato: 9
+    },
+  };
+
+  /* 系统朗读音色候选：按语义分组，实际是否可用取决于设备。
+     id 是稳定标识；match 用来在 voices 列表里找对应 voice。 */
+  const VOICE_PRESETS = [
+    { id: 'auto',    label: '自动（推荐）', lang: 'any',      match: null, desc: '系统自动挑选最自然的音色' },
+    { id: 'xiaoxiao',label: '晓晓 · 温柔女声', lang: 'zh-CN', match: /xiaoxiao|晓晓/i, desc: '清亮柔和，讲故事好听' },
+    { id: 'huihui',  label: '辉辉 · 活泼男声', lang: 'zh-CN', match: /huihui|辉辉|yunxi|云希/i, desc: '年轻活力，读题清楚' },
+    { id: 'yaoyao',  label: '瑶瑶 · 童声', lang: 'zh-CN', match: /yaoyao|瑶瑶|xiaoyi|晓伊/i, desc: '甜美童声，适合小朋友' },
+    { id: 'lingling',label: '玲玲 · 标准女声', lang: 'zh-CN', match: /lingling|玲玲|tingting|婷婷/i, desc: '字正腔圆，朗读标准' },
+    { id: 'enaria',  label: 'Aria · 英语女声', lang: 'en-US', match: /aria|jenny|samantha|zira/i, desc: '地道美音，读英文单词' },
+    { id: 'enguy',   label: 'Guy · 英语男声', lang: 'en-US', match: /guy|mark|david/i, desc: '沉稳男声，读英文句子' },
+  ];
+
+  /* 把配方渲染成音色档案，供 UI 展示（不发声） */
+  function profile(id) {
+    const c = CRIES[id];
+    if (!c) return null;
+    return {
+      id, name: c.name, emoji: c.emoji,
+      voiceText: (typeof DATA !== 'undefined' && DATA && DATA.pets || []).find(p => p.id === id)?.voice || c.name,
+      segments: c.notes.length,
+      style: c.notes.map(n => n[3]).join('+'),
+      pitchRange: [Math.min(...c.notes.map(n => n[0])), Math.max(...c.notes.map(n => n[0]))]
+    };
+  }
+
+  /* 在一组 SpeechSynthesisVoice 里，按预设找到第一个可用音色 */
+  function resolveVoice(presetId, voices) {
+    const pre = VOICE_PRESETS.find(p => p.id === presetId);
+    if (!pre || !pre.match) return null;
+    return voices.find(v => pre.match.test(v.name)) || null;
+  }
+
+  /* 过滤出设备真正可用的音色预设（自动永远可用） */
+  function availablePresets(voices) {
+    return VOICE_PRESETS.filter(p => !p.match || resolveVoice(p.id, voices));
+  }
+
+  /* 合成器：依赖外部注入 AudioContext，返回 Promise（叫声播完 resolve） */
+  function cry(ctx, id, opts = {}) {
+    const c = CRIES[id];
+    if (!c || !ctx) return Promise.resolve();
+    const preset = opts.preset || 'auto';
+    // 音色切换档位：口味不同但都原创，用音高倍率与波形替换实现
+    const flavor = preset === 'deep' ? 0.78 : preset === 'bright' ? 1.22 : preset === 'soft' ? 1.08 : 1;
+    const waveSwap = preset === 'deep' ? { triangle: 'sine', sine: 'sine', square: 'triangle', sawtooth: 'sine' }
+      : preset === 'bright' ? { triangle: 'square', sine: 'triangle', square: 'square', sawtooth: 'square' }
+      : {};
+    const vol = (opts.volume == null ? 1 : opts.volume) * c.gain;
+    let t = ctx.currentTime + 0.01;
+    c.notes.forEach(([f0, f1, dur, wave]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = (waveSwap[wave] || wave);
+      const base = f0 * flavor, end = f1 * flavor;
+      o.frequency.setValueAtTime(base, t);
+      o.frequency.exponentialRampToValueAtTime(Math.max(40, end), t + dur);
+      if (c.vibrato) {
+        const lfo = ctx.createOscillator(), lg = ctx.createGain();
+        lfo.frequency.value = c.vibrato; lg.gain.value = base * 0.02;
+        lfo.connect(lg).connect(o.frequency); lfo.start(t); lfo.stop(t + dur);
+      }
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.03, dur / 3));
+      g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g).connect(ctx.destination);
+      o.start(t); o.stop(t + dur + 0.01);
+      t += dur + c.gap;
+    });
+    return new Promise(res => setTimeout(res, (t - ctx.currentTime + 0.05) * 1000));
+  }
+
+  return { CRIES, VOICE_PRESETS, profile, resolveVoice, availablePresets, cry };
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = PetVoice;
+
+/* ============================================================
+   宠物音色系统 · UI 与接入（包装式，幂等安装）
+   - 家长中心「设置」里加：宠物叫声开关/音色、朗读音色下拉、试听按钮
+   - 宠物主页大图点击可试听当前宠物叫声
+   - 答题连对 / 进化 场景自动播放宠物叫声（可关）
+   ============================================================ */
+const PetVoiceUI = (() => {
+  const DEFAULTS = { petCry: true, petFlavor: 'auto', voicePreset: 'auto' };
+  let ctx = null;
+  function actx() {
+    if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+    if (ctx && ctx.state === 'suspended') ctx.resume();
+    return ctx;
+  }
+  const hasStore = () => typeof Store !== 'undefined' && Store.s;
+  function settings() {
+    if (!hasStore()) return Object.assign({}, DEFAULTS); // 未开局时给副本，避免污染默认常量
+    if (!Store.s.settings) Store.s.settings = {};
+    Store.s.settings.petCry = Store.s.settings.petCry !== false;
+    if (!Store.s.settings.petFlavor) Store.s.settings.petFlavor = 'auto';
+    if (!Store.s.settings.voicePreset) Store.s.settings.voicePreset = 'auto';
+    return Store.s.settings;
+  }
+  function curPet() {
+    return (hasStore() && Store.s.pet) ? Store.s.pet.type : 'cat';
+  }
+  function playCry(id) {
+    const st = settings();
+    if (!st.petCry) return;
+    return PetVoice.cry(actx(), id || curPet(), { preset: st.petFlavor });
+  }
+
+  /* 让 Voice.say 尊重家长中心选里的朗读音色 */
+  function patchVoice() {
+    if (typeof Voice === 'undefined' || Voice.__pvPatched) return;
+    Voice.__pvPatched = true;
+    const origPick = Voice.pickVoice.bind(Voice);
+    Voice.pickVoice = function (lang) {
+      const preset = settings().voicePreset;
+      if (preset === 'auto') return origPick(lang);
+      const v = PetVoice.resolveVoice(preset, this.voices || []);
+      if (v && lang && String(v.lang).replace('_', '-').toLowerCase().startsWith(lang.slice(0, 2))) return v;
+      return origPick(lang);
+    };
+  }
+
+  /* 家长中心：在「音效」这一行后面插入宠物声音设置 */
+  function patchParentPanel() {
+    const set = settings();
+    const voices = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
+    const presets = PetVoice.availablePresets(voices);
+    const voiceOpts = presets.map(p =>
+      `<option value="${p.id}" ${set.voicePreset === p.id ? 'selected' : ''}>${p.label}</option>`).join('');
+    const flavorOpts = [
+      ['auto', '原声（默认）'], ['soft', '柔和'], ['bright', '明亮'], ['deep', '低沉']
+    ].map(([id, label]) => `<option value="${id}" ${set.petFlavor === id ? 'selected' : ''}>${label}</option>`).join('');
+    const petOpts = Object.keys(PetVoice.CRIES).map(id => {
+      const p = PetVoice.CRIES[id];
+      return `<option value="${id}" ${curPet() === id ? 'selected' : ''}>${p.emoji} ${p.name}</option>`;
+    }).join('');
+
+    const panel = `
+      <div class="panel pv-panel"><h3>🔊 声音与宠物叫声</h3>
+        <label>宠物叫声 <select data-pv="petCry"><option value="true" ${set.petCry ? 'selected' : ''}>开</option><option value="false" ${!set.petCry ? 'selected' : ''}>关</option></select></label>
+        <label>叫声音色 <select data-pv="petFlavor">${flavorOpts}</select></label>
+        <label>朗读音色 <select data-pv="voicePreset">${voiceOpts}</select></label>
+        <p class="muted">朗读音色来自设备自带语音，不同手机/电脑可选的不一样。宠物叫声由程序实时合成，不联网、不占空间。</p>
+        <div class="pv-try-row"><select data-pv="tryPet" class="pv-try-pet">${petOpts}</select>
+          <button class="btn" data-act="pvTryPet">🔊 试听叫声</button>
+          <button class="btn ghost" data-act="pvTryVoice">🗣 试听朗读</button></div>
+      </div>`;
+
+    // 家长中心渲染完成后，把面板插到「🐾 宠物 AI 老师」面板之前
+    const anchor = Array.from(document.querySelectorAll('.screen.parent .panel'))
+      .find(el => (el.querySelector('h3') || {}).textContent && el.querySelector('h3').textContent.includes('宠物 AI 老师'));
+    if (!anchor || document.querySelector('.pv-panel')) return;
+    anchor.insertAdjacentHTML('beforebegin', panel);
+
+    document.querySelectorAll('[data-pv="petCry"]').forEach(el => el.onchange = () => {
+      settings().petCry = el.value === 'true'; Store.save();
+      if (settings().petCry) playCry(curPet());
+    });
+    document.querySelectorAll('[data-pv="petFlavor"]').forEach(el => el.onchange = () => {
+      settings().petFlavor = el.value; Store.save(); playCry(curPet());
+    });
+    document.querySelectorAll('[data-pv="voicePreset"]').forEach(el => el.onchange = () => {
+      settings().voicePreset = el.value; Store.save();
+      if (typeof Voice !== 'undefined') Voice.say('你好，我是你的学习小伙伴', 'zh-CN');
+    });
+  }
+
+  /* 宠物主页：大图点击试听（只挂一次，用标记防重复） */
+  function patchPetHome() {
+    const big = document.querySelector('#app .screen.home .pet-card .pet-mini');
+    if (!big || big.__pvBound) return;
+    big.__pvBound = true;
+    big.style.cursor = 'pointer';
+    big.title = '点我听叫声';
+    big.addEventListener('click', e => {
+      e.stopPropagation();
+      playCry(curPet());
+      if (typeof FX !== 'undefined' && FX.float) {
+        const r = big.getBoundingClientRect();
+        const p = PetVoice.CRIES[curPet()];
+        FX.float((p ? p.voiceText : '喵') + '~', r.left + r.width / 2, r.top);
+      }
+    });
+  }
+
+  /* 答题连对场景：每 3 连对播放一次宠物叫声 */
+  function patchQuiz() {
+    if (typeof Quiz === 'undefined' || Quiz.__pvPatched) return;
+    Quiz.__pvPatched = true;
+    const origAnswer = Quiz.answer.bind(Quiz);
+    Quiz.answer = function (...args) {
+      const before = this.st ? this.st.combo : 0;
+      const ret = origAnswer(...args);
+      const after = this.st ? this.st.combo : 0;
+      if (after >= 3 && after % 3 === 0 && after > before) setTimeout(() => playCry(curPet()), 120);
+      return ret;
+    };
+  }
+
+  /* 进化成功场景：播放一次宠物叫声 */
+  function patchEvolve() {
+    if (typeof App === 'undefined' || App.__pvEvolve) return;
+    App.__pvEvolve = true;
+    const orig = App.evolve.bind(App);
+    App.evolve = function (...args) {
+      const ret = orig(...args);
+      setTimeout(() => playCry(curPet()), 300);
+      return ret;
+    };
+  }
+
+  function install() {
+    settings();
+    patchVoice();
+    patchQuiz();
+    patchEvolve();
+    // 家长中心与宠物主页是动态渲染的：渲染后补挂
+    if (typeof App !== 'undefined' && App.show) {
+      const origShow = App.show.bind(App);
+      if (!App.__pvShow) {
+        App.__pvShow = true;
+        App.show = function (...args) {
+          const ret = origShow(...args);
+          setTimeout(() => { try { patchParentPanel(); patchPetHome(); } catch (e) {} }, 0);
+          return ret;
+        };
+      }
+    }
+    try { patchParentPanel(); patchPetHome(); } catch (e) {}
+  }
+
+  return { install, playCry, settings, DEFAULTS, patchVoice, patchQuiz, patchEvolve };
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = PetVoiceUI;
+
+/* == 宠物音色系统 END == */
+
 /* == 英语闯关体系 BEGIN == */
 /* ================= 英语闯关知识体系 · 数据层 =================
    依据：教育部《义务教育英语课程标准（2022 年版）》
@@ -11683,6 +11971,7 @@ const Xian = (() => {
 /* 安装灵宠飞升录（DOM 就绪后，确保 App.s 已加载） */
 window.addEventListener('DOMContentLoaded', () => Xian.install());
 window.addEventListener('DOMContentLoaded', () => GrowthUI.install());
+window.addEventListener('DOMContentLoaded', () => PetVoiceUI.install());
 window.addEventListener('DOMContentLoaded', () => MatchUI.install());
 window.addEventListener('DOMContentLoaded', () => MergeUI.install());
 
@@ -11695,6 +11984,9 @@ window.addEventListener('DOMContentLoaded', () => MergeUI.install());
   window.__MOB_INSTALL__ = true;
   var deferred = null;
   var KEY = 'kidsLearn.mobInstallDismiss';
+  var IKEY = 'kidsLearn.pwaInstalled';
+  var installed = false;
+  try { installed = localStorage.getItem(IKEY) === '1'; } catch(e){}
   var isStandalone = function(){ return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true; };
   var ua = navigator.userAgent || '';
   var isiOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -11704,8 +11996,29 @@ window.addEventListener('DOMContentLoaded', () => MergeUI.install());
 
   window.addEventListener('beforeinstallprompt', function(e){ e.preventDefault(); deferred = e; });
 
+  /* 安装成功（安卓原生确认后）立刻记住并隐藏按钮，避免再次点触发「应用信息」页 */
+  function markInstalled(){
+    installed = true;
+    try { localStorage.setItem(IKEY, '1'); } catch(e){}
+    var f = document.getElementById('mobFab'); if (f) f.remove();
+    if (window.FX && FX.toast) FX.toast('✅ 已装好，去桌面打开吧');
+  }
+  window.addEventListener('appinstalled', markInstalled);
+
+  /* 安卓 Chrome：主动查询已安装的 PWA，已装则不再弹安装（否则 Chrome 会跳到应用信息页） */
+  function queryInstalled(){
+    if (isiOS || inWechat) return;
+    try {
+      if (navigator.getInstalledRelatedApps) {
+        navigator.getInstalledRelatedApps().then(function(apps){
+          if (apps && apps.length) markInstalled();
+        }).catch(function(){});
+      }
+    } catch(e){}
+  }
+
   function dismiss(){ try { localStorage.setItem(KEY, '1'); } catch(e){} closeSheet(); var f = document.getElementById('mobFab'); if (f) f.remove(); }
-  function shouldHide(){ if (isStandalone()) return true; try { return localStorage.getItem(KEY) === '1'; } catch(e){ return false; } }
+  function shouldHide(){ if (isStandalone() || installed) return true; try { return localStorage.getItem(KEY) === '1'; } catch(e){ return false; } }
 
   /* 一键下载：把当前页面存成单个 HTML 文件，之后从「文件」App 点开即玩 */
   function downloadFile(){
@@ -11728,13 +12041,32 @@ window.addEventListener('DOMContentLoaded', () => MergeUI.install());
     });
   }
 
-  /* 安装：安卓 Chrome 有原生提示就直接一步触发；否则给傻瓜化引导 */
+  /* 安装：已装则提示去桌面；安卓 Chrome 有原生提示就一步触发；否则给傻瓜化引导 */
   function doInstall(){
-    if (deferred) {
-      deferred.prompt();
-      deferred.userChoice.then(function(){ deferred = null; closeSheet(); });
+    if (isStandalone() || installed) {
+      sheet.innerHTML = '<div class="mob-sheet-card"><button class="mob-sheet-x" data-mob="x">✕</button>' +
+        '<h3>已经装好啦 🎉</h3>' +
+        '<p>回到' + devName + '桌面，点「快乐学习岛」图标就能打开。以后打开会自动升级，不用再装。</p>' +
+        '<div class="mob-sheet-btns"><button class="btn mob-btn-main" data-mob="close">我知道了</button></div></div>';
       return;
     }
+    if (deferred) {
+      try {
+        var p = deferred.prompt();
+        if (p && p.then) p.catch(function(){});
+        deferred.userChoice.then(function(choice){
+          deferred = null;
+          if (choice && choice.outcome === 'accepted') markInstalled();
+          closeSheet();
+        });
+      } catch(e) { deferred = null; fallbackGuide(); }
+      return;
+    }
+    fallbackGuide();
+  }
+
+  /* 无原生安装提示时的傻瓜化引导 */
+  function fallbackGuide(){
     if (isiOS) {
       sheet.innerHTML = '<div class="mob-sheet-card"><button class="mob-sheet-x" data-mob="x">✕</button>' +
         '<h3>装到' + devName + '桌面 · 苹果</h3>' +
@@ -11787,6 +12119,7 @@ window.addEventListener('DOMContentLoaded', () => MergeUI.install());
   function closeSheet(){ if (sheet) { sheet.remove(); sheet = null; } }
 
   function init(){
+    queryInstalled();
     if (shouldHide()) return;
     if (document.getElementById('mobFab')) return;
     var fab = document.createElement('button');
