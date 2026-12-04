@@ -1462,6 +1462,7 @@ h1,h2,h3,.btn,.tile b,.q-title,.big-eq,.big-num,.bubble,.pet-level,.node-label,.
 /* END 宠物音色设置样式 */
 
 
+
 /* == 移动版专属 BEGIN == */
 /* ===== A. 手机 / 触屏通用适配（竖屏优先 + 刘海屏安全区 + 触摸优化） ===== */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -8984,7 +8985,14 @@ const PetVoiceUI = (() => {
   function playCry(id) {
     const st = settings();
     if (!st.petCry) return;
-    return PetVoice.cry(actx(), id || curPet(), { preset: st.petFlavor });
+    const ctx = actx();
+    if (!ctx) return;
+    const pet = id || curPet();
+    // 移动端 AudioContext 常是 suspended（自动播放策略），必须等 resume 完成再调度，否则静音
+    if (ctx.state === 'suspended' && ctx.resume) {
+      return ctx.resume().then(() => PetVoice.cry(ctx, pet, { preset: st.petFlavor })).catch(() => {});
+    }
+    return PetVoice.cry(ctx, pet, { preset: st.petFlavor });
   }
 
   /* 让 Voice.say 尊重家长中心选里的朗读音色 */
@@ -9046,22 +9054,27 @@ const PetVoiceUI = (() => {
     });
   }
 
-  /* 宠物主页：大图点击试听（只挂一次，用标记防重复） */
-  function patchPetHome() {
-    const big = document.querySelector('#app .screen.home .pet-card .pet-mini');
-    if (!big || big.__pvBound) return;
-    big.__pvBound = true;
-    big.style.cursor = 'pointer';
-    big.title = '点我听叫声';
-    big.addEventListener('click', e => {
-      e.stopPropagation();
+  /* 宠物头像点击试听（首页小卡 + 宠物房间大图）。
+     关键：不能 stopPropagation，否则会掐断卡片上的 💬 聊天按钮等动作委托。 */
+  function bindCry(el) {
+    if (!el || el.__pvBound) return;
+    el.__pvBound = true;
+    el.style.cursor = 'pointer';
+    if (!el.title) el.title = '点我听叫声';
+    el.addEventListener('click', e => {
+      // 只拦截明确指向试听按钮的点击；其余一律放行给原有动作
+      if (e.target && e.target.closest && e.target.closest('[data-act="chat"],[data-act="chatChip"],[data-act="chatSend"],[data-act="chatMic"]')) return;
       playCry(curPet());
       if (typeof FX !== 'undefined' && FX.float) {
-        const r = big.getBoundingClientRect();
+        const r = el.getBoundingClientRect();
         const p = PetVoice.CRIES[curPet()];
         FX.float((p ? p.voiceText : '喵') + '~', r.left + r.width / 2, r.top);
       }
     });
+  }
+  function patchPetHome() {
+    bindCry(document.querySelector('#app .screen.home .pet-card .pet-mini'));
+    bindCry(document.querySelector('#app .screen.pet-room .pet-big'));
   }
 
   /* 答题连对场景：每 3 连对播放一次宠物叫声 */
@@ -9116,6 +9129,7 @@ const PetVoiceUI = (() => {
 if (typeof module !== 'undefined' && module.exports) module.exports = PetVoiceUI;
 
 /* == 宠物音色系统 END == */
+
 
 /* == 英语闯关体系 BEGIN == */
 /* ================= 英语闯关知识体系 · 数据层 =================
