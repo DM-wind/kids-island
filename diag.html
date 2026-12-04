@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>学习岛 · 声音诊断</title>
+<style>
+  :root{--bg:#f6f7fb;--card:#fff;--ink:#1f2430;--sub:#6b7280;--ok:#0a8f4a;--bad:#d92d20;--warn:#b54708;--line:#e5e7eb;--brand:#3b5bdb}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;padding:16px;padding-bottom:120px}
+  h1{font-size:21px;margin:4px 0 6px}
+  .lead{color:var(--sub);font-size:14px;margin:0 0 16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:0 0 12px;box-shadow:0 2px 10px rgba(0,0,0,.03)}
+  .card h2{font-size:15px;margin:0 0 10px;color:var(--brand)}
+  .row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:14px}
+  .row:last-child{border-bottom:0}
+  .row .k{color:var(--sub);flex:0 0 auto}
+  .row .v{text-align:right;word-break:break-all;max-width:62%}
+  .tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:13px;font-weight:600}
+  .t-ok{background:#e7f7ef;color:var(--ok)}
+  .t-bad{background:#fdecea;color:var(--bad)}
+  .t-warn{background:#fff4e5;color:var(--warn)}
+  .verdict{font-size:15px;font-weight:600;padding:10px 12px;border-radius:10px;margin-top:6px}
+  .v-ok{background:#e7f7ef;color:var(--ok)}
+  .v-bad{background:#fdecea;color:var(--bad)}
+  .v-warn{background:#fff4e5;color:var(--warn)}
+  button{border:0;border-radius:12px;padding:13px 18px;font-size:16px;font-weight:600;cursor:pointer;width:100%;margin:6px 0}
+  .primary{background:var(--brand);color:#fff}
+  .ghost{background:#eef1fb;color:var(--brand)}
+  .log{font:13px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;background:#0f172a;color:#c7d2fe;border-radius:10px;padding:12px;white-space:pre-wrap;max-height:260px;overflow:auto}
+  .bar{position:fixed;left:0;right:0;bottom:0;background:rgba(255,255,255,.96);border-top:1px solid var(--line);padding:10px 16px;backdrop-filter:blur(8px)}
+  .hint{font-size:12px;color:var(--sub);text-align:center;margin:4px 0 0}
+  code{background:#eef1f5;padding:1px 5px;border-radius:5px;font-size:13px}
+</style>
+</head>
+<body>
+<h1>🔊 学习岛 · 声音诊断</h1>
+<p class="lead">这个页面只检测你手机浏览器的朗读能力，不改游戏、不上传任何东西。请按下面 3 步操作，然后把结果发给我。</p>
+
+<div class="card">
+  <h2>① 浏览器环境</h2>
+  <div id="env"></div>
+</div>
+
+<div class="card">
+  <h2>② 语音包检测</h2>
+  <div id="voices"></div>
+</div>
+
+<div class="card">
+  <h2>③ 实际朗读测试（关键）</h2>
+  <p style="font-size:14px;color:var(--sub);margin:0 0 8px">点下面的按钮，仔细听有没有读出「你好，学习岛声音测试」。下面会记录引擎到底有没有真正发声。</p>
+  <button class="primary" id="btnSpeak">🔊 点我测试朗读</button>
+  <div class="log" id="speakLog">尚未测试</div>
+  <div id="speakVerdict"></div>
+</div>
+
+<div class="card">
+  <h2>④ 宠物叫声 / 存档设置</h2>
+  <div id="misc"></div>
+</div>
+
+<div class="card">
+  <h2>总体结论</h2>
+  <div id="verdict" class="verdict v-warn">完成上面第 ③ 步后显示</div>
+</div>
+
+<div class="bar">
+  <button class="ghost" id="btnCopy">📋 复制全部诊断结果（发给助手）</button>
+  <p class="hint">复制后直接粘贴到对话框发给我即可</p>
+</div>
+
+<script>
+(function(){
+  var $=function(id){return document.getElementById(id)};
+  var rows=[];
+  function add(k,v,tag){rows.push(k+'：'+v);return '<div class="row"><span class="k">'+k+'</span><span class="v">'+(tag?tag:v)+'</span></div>'}
+  function tag(txt,type){return '<span class="tag t-'+type+'">'+txt+'</span>'}
+
+  /* ---------- ① 环境 ---------- */
+  var ua=navigator.userAgent||'';
+  var isWechat=/MicroMessenger/i.test(ua);
+  var isX5=/MQQBrowser|QQBrowser/i.test(ua)||/TBS/i.test(ua);
+  var isMi=/MiuiBrowser|Mi Browser|XiaoMi/i.test(ua);
+  var isChrome=/Chrome\/[\d.]+/.test(ua)&&!/MiuiBrowser|MQQBrowser/i.test(ua);
+  var browser=isWechat?'微信内置浏览器':(isX5?'QQ/X5 内核':(isMi?'小米自带浏览器':(isChrome?'Chrome':'其他浏览器')));
+  var envHtml='';
+  envHtml+=add('浏览器判断',browser,tag(browser,(isWechat||isX5||isMi)?'warn':'ok'));
+  envHtml+=add('是否全屏App',(window.matchMedia('(display-mode: standalone)').matches||navigator.standalone===true)?'是':'否');
+  envHtml+=add('在线状态',navigator.onLine?'联网':'离线',tag(navigator.onLine?'联网':'离线',navigator.onLine?'ok':'warn'));
+  $('env').innerHTML=envHtml;
+
+  /* ---------- ② 语音包 ---------- */
+  var hasSynth=('speechSynthesis' in window)&&(typeof SpeechSynthesisUtterance!=='undefined');
+  var voices=[],voicesChanged=0;
+  var vHtml='';
+  vHtml+=add('朗读接口(speechSynthesis)',hasSynth?'支持':'不支持',tag(hasSynth?'支持':'不支持',hasSynth?'ok':'bad'));
+  if(hasSynth){
+    try{speechSynthesis.onvoiceschanged=function(){voicesChanged++;voices=speechSynthesis.getVoices();renderVoices()};voices=speechSynthesis.getVoices()}catch(e){}
+    vHtml+=add('语音包数量',voices.length+' 个',tag(voices.length+' 个',voices.length?'ok':'bad'));
+    var zh=voices.filter(function(v){return /^zh/i.test(v.lang)});
+    vHtml+=add('中文语音包',zh.length+' 个',tag(zh.length+' 个',zh.length?'ok':'bad'));
+  }
+  $('voices').innerHTML=vHtml;
+  function renderVoices(){
+    if(!voices.length)return;
+    var zh=voices.filter(function(v){return /^zh/i.test(v.lang)});
+    // 更新数量行（简单重绘整块）
+    var h=add('朗读接口(speechSynthesis)','支持',tag('支持','ok'));
+    h+=add('语音包数量',voices.length+' 个',tag(voices.length+' 个',voices.length?'ok':'bad'));
+    h+=add('中文语音包',zh.length+' 个',tag(zh.length+' 个',zh.length?'ok':'bad'));
+    h+=add('语音包清单',voices.slice(0,8).map(function(v){return v.name+'('+v.lang+')'}).join('、')+(voices.length>8?' …':''));
+    $('voices').innerHTML=h;
+    overall();
+  }
+  // 再等一下异步加载的语音包
+  setTimeout(function(){if(hasSynth){try{voices=speechSynthesis.getVoices();renderVoices()}catch(e){}}overall()},1500);
+
+  /* ---------- ③ 朗读测试 ---------- */
+  var speakResult={start:false,end:false,err:'',fired:false,tested:false};
+  $('btnSpeak').addEventListener('click',function(){
+    if(!hasSynth){$('speakLog').textContent='这个浏览器不支持朗读接口，无法测试';return}
+    $('speakLog').textContent='已发出朗读指令，请仔细听……';
+    speakResult={start:false,end:false,err:'',fired:false,tested:true};
+    try{
+      speechSynthesis.cancel();
+      var u=new SpeechSynthesisUtterance('你好，学习岛声音测试，一二三');
+      u.lang='zh-CN';u.rate=0.9;u.pitch=1.1;
+      var zh=voices.filter(function(v){return /^zh/i.test(v.lang)});
+      if(zh.length)u.voice=zh[0];
+      u.onstart=function(){speakResult.start=true;speakResult.fired=true;push('onstart 触发 ✓ 引擎开始朗读')};
+      u.onend=function(){speakResult.end=true;speakResult.fired=true;push('onend 触发 ✓ 朗读结束')};
+      u.onerror=function(e){speakResult.err=(e&&e.error)||'未知错误';speakResult.fired=true;push('onerror 触发 ✗ 错误：'+speakResult.err)};
+      speechSynthesis.speak(u);
+      push('已调用 speak()，lang=zh-CN'+(zh.length?'，指定语音：'+zh[0].name:'，未指定语音（用系统默认）'));
+      setTimeout(function(){
+        if(!speakResult.start&&!speakResult.err)push('⚠ 4 秒内引擎没有开始朗读（onstart 未触发）');
+        finishSpeak();
+      },4000);
+    }catch(e){push('调用出错：'+e.message);speakResult.err=e.message;finishSpeak()}
+  });
+  function push(s){var el=$('speakLog');el.textContent+='\n'+s;el.scrollTop=el.scrollHeight}
+  function finishSpeak(){
+    var v;
+    if(speakResult.start||speakResult.end){v='✅ 引擎正常发声（onstart 已触发）。如果没听到声音，多为手机媒体音量/静音键问题。';rows.push('朗读测试：引擎正常(onstart触发)');$('speakVerdict').innerHTML='<div class="verdict v-ok">'+v+'</div>'}
+    else if(speakResult.err){v='❌ 引擎报错：'+speakResult.err+'。这是系统语音引擎的问题。';rows.push('朗读测试：引擎报错 '+speakResult.err);$('speakVerdict').innerHTML='<div class="verdict v-bad">'+v+'</div>'}
+    else{v='❌ 引擎完全没有响应——浏览器/系统没有可用的朗读引擎，这就是没声音的根因。';rows.push('朗读测试：引擎无响应(静默失败)');$('speakVerdict').innerHTML='<div class="verdict v-bad">'+v+'</div>'}
+    overall();
+  }
+
+  /* ---------- ④ 宠物叫声 / 存档 ---------- */
+  var mHtml='';
+  var hasAudio=!!(window.AudioContext||window.webkitAudioContext);
+  mHtml+=add('宠物叫声(音频引擎)',hasAudio?'支持':'不支持',tag(hasAudio?'支持':'不支持',hasAudio?'ok':'bad'));
+  var st=null;
+  try{st=JSON.parse(localStorage.getItem('kidsLearn.v1')||'null')}catch(e){}
+  if(st&&st.settings){
+    var s=st.settings;
+    mHtml+=add('朗读开关(voice)',s.voice===false?'关':'开',tag(s.voice===false?'关':'开',s.voice===false?'bad':'ok'));
+    mHtml+=add('音效开关(sfx)',s.sfx===false?'关':'开',tag(s.sfx===false?'关':'开',s.sfx===false?'warn':'ok'));
+    mHtml+=add('朗读语速(rate)',String(s.rate));
+    mHtml+=add('朗读音色(voicePreset)',s.voicePreset||'auto（默认）');
+    rows.push('存档 voice='+(s.voice===false?'关':'开')+' sfx='+(s.sfx===false?'关':'开')+' voicePreset='+(s.voicePreset||'auto'));
+  }else{
+    mHtml+=add('存档状态','未开局/无存档');
+    rows.push('存档：无');
+  }
+  $('misc').innerHTML=mHtml;
+
+  /* ---------- 总体结论 ---------- */
+  function overall(){
+    var el=$('verdict');
+    if(!hasSynth){el.className='verdict v-bad';el.textContent='结论：这个浏览器不提供朗读接口，游戏里的读题/对话朗读一定没声音。解决办法：换一个支持朗读的浏览器，或改用在线语音。';return}
+    if(!speakResult.tested){
+      el.className='verdict v-warn';
+      el.textContent=voices.length
+        ? '检测到 '+voices.length+' 个语音包。请点上面第 ③ 步的橙色按钮实际测一次，才能确定引擎是否真的能发声。'
+        : '还没检测到语音包，可能仍在加载。请稍等 2 秒并点第 ③ 步按钮测试。';
+      return;
+    }
+    if(speakResult.start||speakResult.end){el.className='verdict v-ok';el.textContent='结论：朗读引擎工作正常。若游戏里仍没声音，多半是朗读开关被关或音量问题（见第④项）。'}
+    else if(speakResult.err){el.className='verdict v-bad';el.textContent='结论：朗读引擎报错 '+speakResult.err+'。'}
+    else{el.className='verdict v-bad';el.textContent='结论：有语音包但引擎无响应，属系统/浏览器限制——这就是没声音的根因。'}
+  }
+  overall();
+
+  /* ---------- 复制 ---------- */
+  $('btnCopy').addEventListener('click',function(){
+    var txt='【学习岛声音诊断】\n'+rows.join('\n')+'\nUA：'+ua;
+    var done=function(){ $('btnCopy').textContent='✅ 已复制，去粘贴发给我' };
+    if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done,function(){fallback(txt,done)})}
+    else fallback(txt,done);
+  });
+  function fallback(txt,done){
+    var ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.top='0';document.body.appendChild(ta);ta.select();
+    try{document.execCommand('copy');done()}catch(e){$('btnCopy').textContent='复制失败，请截图发我'}
+    document.body.removeChild(ta);
+  }
+
+  // 收集 UA 到 rows 头部固定位置
+  rows.unshift('浏览器：'+browser);
+})();
+</script>
+</body>
+</html>
