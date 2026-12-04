@@ -56,7 +56,15 @@
 </div>
 
 <div class="card">
-  <h2>④ 宠物叫声 / 存档设置</h2>
+  <h2>④ 在线语音测试（新方案验证）</h2>
+  <p style="font-size:14px;color:var(--sub);margin:0 0 8px">如果你的浏览器不支持上面的朗读，可以点这里测试「在线语音」——这是准备采用的新方案。需要联网，请仔细听有没有读出「你好，在线语音测试成功」。</p>
+  <button class="primary" id="btnOnline">🌐 点我测试在线语音</button>
+  <div class="log" id="onlineLog">尚未测试</div>
+  <div id="onlineVerdict"></div>
+</div>
+
+<div class="card">
+  <h2>⑤ 宠物叫声 / 存档设置</h2>
   <div id="misc"></div>
 </div>
 
@@ -148,7 +156,26 @@
     overall();
   }
 
-  /* ---------- ④ 宠物叫声 / 存档 ---------- */
+  /* ---------- ④ 在线语音测试（与游戏兜底同逻辑） ---------- */
+  $('btnOnline').addEventListener('click',function(){
+    var log=$('onlineLog'); log.textContent='正在请求在线语音，请仔细听……';
+    try{
+      var url='https://fanyi.baidu.com/gettts?lan=zh&text='+encodeURIComponent('你好，在线语音测试成功')+'&spd=5&source=web';
+      var a=new Audio();
+      a.setAttribute('referrerpolicy','no-referrer');
+      if('referrerPolicy' in a) a.referrerPolicy='no-referrer';
+      a.preload='auto';
+      var settled=false;
+      var timer=setTimeout(function(){ if(!settled) done('⚠ 超时：10 秒内没有播放完成，可能网络受限或接口被拦'); },10000);
+      function done(msg){ if(settled)return; settled=true; clearTimeout(timer); log.textContent=msg; }
+      a.onended=function(){ done('✅ onended 触发：音频播放完成！如果听到了声音，说明新方案在你的浏览器上可行。\nURL:'+url) };
+      a.onerror=function(){ done('❌ 音频加载/播放失败（onerror）。可能是网络拦截或浏览器限制。\nURL:'+url) };
+      a.src=url;
+      var pr=a.play(); if(pr&&pr.catch)pr.catch(function(e){ done('❌ 播放被拒绝：'+(e&&e.message||'未知')+'\n（先点一下屏幕再重试）') });
+    }catch(e){ $('onlineLog').textContent='出错：'+e.message }
+  });
+
+  /* ---------- ⑤ 宠物叫声 / 存档 ---------- */
   var mHtml='';
   var hasAudio=!!(window.AudioContext||window.webkitAudioContext);
   mHtml+=add('宠物叫声(音频引擎)',hasAudio?'支持':'不支持',tag(hasAudio?'支持':'不支持',hasAudio?'ok':'bad'));
@@ -170,7 +197,7 @@
   /* ---------- 总体结论 ---------- */
   function overall(){
     var el=$('verdict');
-    if(!hasSynth){el.className='verdict v-bad';el.textContent='结论：这个浏览器不提供朗读接口，游戏里的读题/对话朗读一定没声音。解决办法：换一个支持朗读的浏览器，或改用在线语音。';return}
+    if(!hasSynth){el.className='verdict v-warn';el.textContent='结论：这个浏览器不提供朗读接口，这就是没声音的根因。已在第 ④ 步加入「在线语音测试」——请点它，若听到声音即证明新方案可行，助手会据此改造游戏。';return}
     if(!speakResult.tested){
       el.className='verdict v-warn';
       el.textContent=voices.length
