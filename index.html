@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
+  <meta name="referrer" content="no-referrer" />
   <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -1465,6 +1466,8 @@ h1,h2,h3,.btn,.tile b,.q-title,.big-eq,.big-num,.bubble,.pet-level,.node-label,.
 
 
 
+
+
 /* == 移动版专属 BEGIN == */
 /* ===== A. 手机 / 触屏通用适配（竖屏优先 + 刘海屏安全区 + 触摸优化） ===== */
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
@@ -1550,7 +1553,10 @@ canvas { touch-action: none; }
   background: linear-gradient(135deg, #ffd166, #ff8fa3); color: #fff; font-size: 1.45rem;
   display: grid; place-items: center; box-shadow: 0 6px 18px rgba(0,0,0,.25);
   animation: mobFabIn .4s ease-out; cursor: pointer;
+  transition: opacity .25s ease, transform .25s ease;
 }
+/* 答题/游戏等需要按键的页面：隐藏安装按钮，避免挡住操作 */
+.mob-fab.mob-fab-hidden { opacity: 0; transform: scale(.4); pointer-events: none; }
 @keyframes mobFabIn { from { transform: scale(.5); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 .mob-sheet {
   position: fixed; inset: 0; z-index: 100; background: rgba(30,28,45,.55);
@@ -8959,6 +8965,100 @@ const PetVoice = (() => {
 if (typeof module !== 'undefined' && module.exports) module.exports = PetVoice;
 
 /* ============================================================
+   在线语音兜底（浏览器不支持 speechSynthesis 时使用）
+   - 背景：小米自带浏览器 / 微信 X5 内核等国内浏览器不提供 Web Speech API，
+     Voice.say 里 speechSynthesis.speak() 静默失败 → 读题/对话有文字没声音。
+   - 方案：改用公开 TTS 接口返回 MP3，用 <audio> 播放。
+   - 关键：百度接口会拦截第三方 Referer（带 github.io 返回空），
+     必须给 audio 设 referrerPolicy='no-referrer'。
+   - 纯逻辑：audio 工厂可注入，便于 Node 回归测试。
+   ============================================================ */
+const PetVoiceOnline = (() => {
+  const TIMEOUT = 9000;      // 单条最长等待
+  const MAXLEN = 220;        // 单段文本上限，超长自动切分
+
+  /* 生成 TTS URL。lan 由调用方给（zh-CN / en-US）。 */
+  function buildUrl(text, lang) {
+    const isEn = /^en/i.test(lang || '');
+    const lan = isEn ? 'en' : 'zh';
+    return 'https://fanyi.baidu.com/gettts?lan=' + lan +
+      '&text=' + encodeURIComponent(text) + '&spd=5&source=web';
+  }
+
+  /* 长文本切句：按标点切，尽量不切断语义；单段不超过 MAXLEN。 */
+  function split(text) {
+    const s = String(text || '').trim();
+    if (s.length <= MAXLEN) return s ? [s] : [];
+    const parts = s.split(/(?<=[。！？!?；;，,])/);
+    const out = [];
+    let cur = '';
+    for (const p of parts) {
+      if ((cur + p).length > MAXLEN && cur) { out.push(cur); cur = p; }
+      else cur += p;
+    }
+    if (cur) out.push(cur);
+    // 极端：单个分句超长，硬切
+    const hard = [];
+    out.forEach(seg => {
+      while (seg.length > MAXLEN) { hard.push(seg.slice(0, MAXLEN)); seg = seg.slice(MAXLEN); }
+      if (seg) hard.push(seg);
+    });
+    return hard;
+  }
+
+  /* 原生 TTS 是否可用：接口存在 + 至少有一个语音包。
+     注意 voices 是异步加载的，调用方应在 voiceschanged 后再判一次。 */
+  function nativeAvailable() {
+    if (typeof window === 'undefined') return false;
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') return false;
+    try { return (speechSynthesis.getVoices() || []).length > 0; } catch (e) { return false; }
+  }
+
+  /* 播放一段：返回 Promise，播完/失败都 resolve（不中断游戏）。
+     makeAudio factory 便于测试注入；默认用浏览器 Audio。 */
+  function playOne(text, lang, makeAudio, opts) {
+    opts = opts || {};
+    return new Promise(resolve => {
+      let audio;
+      try {
+        audio = makeAudio ? makeAudio() : new Audio();
+      } catch (e) { return resolve(); }
+      let done = false;
+      const finish = () => {
+        if (done) return; done = true;
+        clearTimeout(timer);
+        try { audio.pause(); } catch (e) {}
+        try { audio.src = ''; } catch (e) {}
+        resolve();
+      };
+      const timer = setTimeout(finish, opts.timeout || TIMEOUT);
+      try {
+        if ('referrerPolicy' in audio) audio.referrerPolicy = 'no-referrer'; // 关键：去掉 Referer
+        audio.preload = 'auto';
+        audio.onended = finish;
+        audio.onerror = finish;
+        audio.src = buildUrl(text, lang);
+        const p = audio.play();
+        if (p && p.catch) p.catch(finish); // 自动播放被拦时直接结束（真机需用户手势，见 UI 解锁）
+      } catch (e) { finish(); }
+    });
+  }
+
+  /* 顺序播放整段文本（逐句）。onStart 在第一句开始时可回调（用于 UI）。 */
+  async function speak(text, lang, makeAudio, opts) {
+    const segs = split(text);
+    for (const seg of segs) {
+      await playOne(seg, lang, makeAudio, opts);
+      if (opts && opts.cancelled && opts.cancelled()) break;
+    }
+  }
+
+  return { buildUrl, split, nativeAvailable, playOne, speak, TIMEOUT, MAXLEN };
+})();
+
+if (typeof module !== 'undefined' && module.exports) module.exports = PetVoiceOnline;
+
+/* ============================================================
    宠物音色系统 · UI 与接入（包装式，幂等安装）
    - 家长中心「设置」里加：宠物叫声开关/音色、朗读音色下拉、试听按钮
    - 宠物主页大图点击可试听当前宠物叫声
@@ -9038,11 +9138,67 @@ const PetVoiceUI = (() => {
 
     /* iOS 切后台/长时间无交互后 speechSynthesis 会被 pause；每次朗读前恢复 */
     const origSay = Voice.say.bind(Voice);
+
+    // 原生 TTS 是否真正可用：接口存在 + 有语音包。
+    // 小米自带浏览器/微信 X5 内核没有 speechSynthesis → 走在线语音兜底。
+    let onlineAudio = null;           // 当前在线播放的 audio，供 stop 取消
+    let onlineSeq = 0;                // 取消令牌
+    const nativeOK = () => {
+      if (!('speechSynthesis' in window)) return false;
+      try { return (speechSynthesis.getVoices() || []).length > 0; } catch (e) { return false; }
+    };
+    const onlineSpeak = (text, lang) => {
+      const seq = ++onlineSeq;
+      const segs = PetVoiceOnline.split(text);
+      const makeAudio = () => {
+        const a = new Audio();
+        a.setAttribute('referrerpolicy', 'no-referrer'); // 关键：去掉 Referer，否则百度返回空
+        if ('referrerPolicy' in a) a.referrerPolicy = 'no-referrer';
+        try { a.preload = 'auto'; } catch (e) {}
+        onlineAudio = a;
+        if (window.__ttsLog) window.__ttsLog.push('ONLINE ' + (lang || '') + ' ' + String(text).slice(0, 20));
+        return a;
+      };
+      return (async () => {
+        for (const seg of segs) {
+          if (seq !== onlineSeq) break; // 已被新的朗读/stop 取消
+          await PetVoiceOnline.playOne(seg, lang, makeAudio, {
+            timeout: PetVoiceOnline.TIMEOUT,
+            cancelled: () => seq !== onlineSeq
+          });
+        }
+      })();
+    };
+
     Voice.say = function (text, lang, opts) {
-      // iOS 切后台后 speechSynthesis 常被 pause；无条件 resume 更稳妥（未暂停时无害）
-      try { speechSynthesis.resume(); } catch (e) {}
+      // 家长中心的朗读开关：关了就都不读
+      try {
+        if (typeof Store !== 'undefined' && Store.s && Store.s.settings && Store.s.settings.voice === false) return Promise.resolve();
+      } catch (e) {}
+      if (!text) return Promise.resolve();
+
+      if (!nativeOK() && typeof PetVoiceOnline !== 'undefined') {
+        // 无原生引擎 → 在线兜底。首次手势解锁已由上方 unlock 完成（audio 也在手势栈内触发）。
+        return onlineSpeak(text, lang || 'zh-CN');
+      }
+      // 有原生引擎：走系统 TTS（音质好、可离线）
+      try { speechSynthesis.resume(); } catch (e) {} // iOS 切后台后常被 pause
       return origSay(text, lang, opts);
     };
+
+    /* stop() 同时取消原生与在线朗读 */
+    if (!Voice.__pvStop) {
+      Voice.__pvStop = true;
+      const origStop = Voice.stop.bind(Voice);
+      Voice.stop = function () {
+        onlineSeq++;
+        if (onlineAudio) { try { onlineAudio.pause(); onlineAudio.src = ''; } catch (e) {} onlineAudio = null; }
+        return origStop();
+      };
+    }
+
+    // 标记兜底状态，供诊断/测试读取
+    Voice.__onlineFallback = !nativeOK();
   }
 
   /* 家长中心：在「音效」这一行后面插入宠物声音设置 */
@@ -9060,12 +9216,18 @@ const PetVoiceUI = (() => {
       return `<option value="${id}" ${curPet() === id ? 'selected' : ''}>${p.emoji} ${p.name}</option>`;
     }).join('');
 
+    // 无原生语音引擎（小米自带浏览器等）时给出明确说明，避免音色下拉为空引起困惑
+    const nativeVoices = (typeof speechSynthesis !== 'undefined' && speechSynthesis.getVoices()) || [];
+    const onlineMode = nativeVoices.length === 0;
+    const voiceHint = onlineMode
+      ? '⚙️ 你的浏览器没有自带朗读语音，已自动切换到<b>在线朗读</b>（需联网）。朗读音色由在线服务提供，设备音色选项暂不可用。'
+      : '朗读音色来自设备自带语音，不同手机/电脑可选的不一样。';
     const panel = `
       <div class="panel pv-panel"><h3>🔊 声音与宠物叫声</h3>
         <label>宠物叫声 <select data-pv="petCry"><option value="true" ${set.petCry ? 'selected' : ''}>开</option><option value="false" ${!set.petCry ? 'selected' : ''}>关</option></select></label>
         <label>叫声音色 <select data-pv="petFlavor">${flavorOpts}</select></label>
-        <label>朗读音色 <select data-pv="voicePreset">${voiceOpts}</select></label>
-        <p class="muted">朗读音色来自设备自带语音，不同手机/电脑可选的不一样。宠物叫声由程序实时合成，不联网、不占空间。</p>
+        <label>朗读音色 <select data-pv="voicePreset" ${onlineMode ? 'disabled' : ''}>${voiceOpts}</select></label>
+        <p class="muted">${voiceHint} 宠物叫声由程序实时合成，不联网、不占空间。</p>
         <div class="pv-try-row"><select data-pv="tryPet" class="pv-try-pet">${petOpts}</select>
           <button class="btn" data-act="pvTryPet">🔊 试听叫声</button>
           <button class="btn ghost" data-act="pvTryVoice">🗣 试听朗读</button></div>
@@ -9088,6 +9250,23 @@ const PetVoiceUI = (() => {
       settings().voicePreset = el.value; Store.save();
       if (typeof Voice !== 'undefined') Voice.say('你好，我是你的学习小伙伴', 'zh-CN');
     });
+
+    // 试听按钮：模块自己绑定（主文件没有对应动作委托，之前点了没反应）
+    const tryPet = document.querySelector('[data-act="pvTryPet"]');
+    if (tryPet && !tryPet.__pvBound) {
+      tryPet.__pvBound = true;
+      tryPet.addEventListener('click', () => {
+        const sel = document.querySelector('[data-pv="tryPet"]');
+        playCry(sel ? sel.value : curPet());
+      });
+    }
+    const tryVoice = document.querySelector('[data-act="pvTryVoice"]');
+    if (tryVoice && !tryVoice.__pvBound) {
+      tryVoice.__pvBound = true;
+      tryVoice.addEventListener('click', () => {
+        if (typeof Voice !== 'undefined') Voice.say('你好，我是你的学习小伙伴，今天我们一起学本领', 'zh-CN');
+      });
+    }
   }
 
   /* 宠物头像点击试听（首页小卡 + 宠物房间大图）。
@@ -9165,6 +9344,8 @@ const PetVoiceUI = (() => {
 if (typeof module !== 'undefined' && module.exports) module.exports = PetVoiceUI;
 
 /* == 宠物音色系统 END == */
+
+
 
 
 
@@ -12170,6 +12351,32 @@ window.addEventListener('DOMContentLoaded', () => MergeUI.install());
   }
   function closeSheet(){ if (sheet) { sheet.remove(); sheet = null; } }
 
+  /* 只在「静态浏览页」显示安装按钮；答题/游戏/对话等有按键的页面隐藏，避免挡住操作 */
+  var SHOW_SCREENS = ['home', 'parent', 'pet-room', 'shop', 'tasks', 'badges',
+    'math-path', 'chinese-path', 'english-path', 'td-map', 'xian',
+    'match-home', 'merge-home', 'duel-setup', 'rest', 'mistakes'];
+  function updateFabVisibility(){
+    var fab = document.getElementById('mobFab'); if (!fab) return;
+    // 与游戏一致：可见 screen = .screen:not([hidden])
+    var cur = document.querySelector('#app .screen:not([hidden])');
+    var cls = cur ? (' ' + (cur.className || '') + ' ') : '';
+    var allow = SHOW_SCREENS.some(function(s){ return cls.indexOf(' ' + s + ' ') >= 0; });
+    // 授权门禁页/引导页还没过时不显示
+    var gate = document.getElementById('licGate');
+    if (gate && !gate.hidden) allow = false;
+    fab.classList.toggle('mob-fab-hidden', !allow);
+  }
+  function watchScreens(){
+    var app = document.getElementById('app') || document.body;
+    try {
+      var ob = new MutationObserver(function(){ updateFabVisibility(); });
+      ob.observe(app, { attributes: true, attributeFilter: ['hidden', 'class', 'style'], subtree: true, childList: true });
+    } catch(e){}
+    updateFabVisibility();
+    // 兜底：低频轮询，兼容 MutationObserver 未覆盖的动态渲染
+    setInterval(updateFabVisibility, 800);
+  }
+
   function init(){
     queryInstalled();
     if (shouldHide()) return;
@@ -12179,9 +12386,10 @@ window.addEventListener('DOMContentLoaded', () => MergeUI.install());
     fab.title = '一键装到桌面 / 下载'; fab.setAttribute('aria-label', '一键装到桌面或下载');
     fab.addEventListener('click', openSheet);
     document.body.appendChild(fab);
+    watchScreens();
   }
 
-  window.MobInstall = { init: init, download: downloadFile, dismiss: dismiss, open: openSheet };
+  window.MobInstall = { init: init, download: downloadFile, dismiss: dismiss, open: openSheet, refresh: updateFabVisibility };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(init, 300); });
   else setTimeout(init, 300);
 })();
