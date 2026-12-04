@@ -1215,6 +1215,7 @@ h1,h2,h3,.btn,.tile b,.q-title,.big-eq,.big-num,.bubble,.pet-level,.node-label,.
 
 
 
+
 /* 支线秘境与飞升衣橱 */
 .xn { flex-wrap:wrap; }
 .xn-mod { flex-basis:100%; padding-left:100px; font-size:.78rem; font-weight:700; color:#8a6a4a; }
@@ -1225,6 +1226,7 @@ h1,h2,h3,.btn,.tile b,.q-title,.big-eq,.big-num,.bubble,.pet-level,.node-label,.
 .x-hat { animation:xHatFloat 1.4s ease-in-out infinite alternate; }
 @media (max-width:600px){ .xn-mod { padding-left:78px; font-size:.7rem; } .xb-side { font-size:.62rem; padding:2px 6px; } .x-hat { font-size:1.4rem; } }
 /* END 支线秘境与飞升衣橱 */
+
 
 
 /* == 学习成长优化样式 == */
@@ -1467,6 +1469,18 @@ h1,h2,h3,.btn,.tile b,.q-title,.big-eq,.big-num,.bubble,.pet-level,.node-label,.
 
 
 
+
+/* 手机战斗HUD避让：血条蓝条移到画布上方独立一行，不再悬浮遮挡灵宠/妖怪模型 */
+@media (max-width:600px){
+  .xb-stage { display:flex; flex-direction:column; }
+  .xb-stage canvas { flex:none; }
+  .xb-hud { position:static; order:-1; width:100%; box-sizing:border-box; gap:8px; padding:0 2px 6px; }
+  .xb-unit { flex:1 1 0; min-width:0; padding:6px 9px; gap:2px; font-size:.7rem; }
+  .xb-unit b { font-size:.84rem; line-height:1.2; }
+  .xb-bar { height:7px; }
+  .xb-log { position:static; transform:none; width:auto; margin:6px 4px 4px; order:3; }
+}
+/* END 手机战斗HUD避让 */
 
 /* == 移动版专属 BEGIN == */
 /* ===== A. 手机 / 触屏通用适配（竖屏优先 + 刘海屏安全区 + 触摸优化） ===== */
@@ -10876,6 +10890,11 @@ window.addEventListener('DOMContentLoaded', () => MathPath.install());
 /* == 数学闯关体系 END == */
 
 
+/* ================= 灵宠飞升录：数据 + 纯逻辑（可 Node 回归） =================
+   宠物是青云宗入门弟子，从外门弟子一路闯关升至宗主。
+   攻击分三类：普通攻击 / 五行属性攻击 / 精神攻击（控制）。
+   技能靠学习经验（灵韵 sp）在商城购买，且只能买、用与自身五行对应的技能。
+   妖怪各自拥有绝技，按权重、冷却、血量与战场状态自主决定释放。 */
 /* ================= 灵宠飞升录：数据 + 纯逻辑（可 Node 回归） =================
    宠物是青云宗入门弟子，从外门弟子一路闯关升至宗主。
    攻击分三类：普通攻击 / 五行属性攻击 / 精神攻击（控制）。
